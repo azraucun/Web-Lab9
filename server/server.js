@@ -10,6 +10,8 @@ import {
   deleteBook,
 } from './booksStore.js';
 import mongoose from 'mongoose';
+import Book from './models/Book.js';
+import Author from './models/Author.js';
 
 // --- Configuration ---
 const app = express();
@@ -223,6 +225,8 @@ app.use((err, req, res, next) => {
 try {
   await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
   console.log(`Connected to MongoDB at ${MONGODB_URI}`);
+  await Promise.all([Author.init(), Book.init()]); // indexes are ready before we listen
+  console.log('Indexes are ready');
 } catch (err) {
   console.error(`Cannot connect to MongoDB at ${MONGODB_URI}: ${err.message}`);
   process.exit(1);
