@@ -142,6 +142,93 @@ app.get('/api/books/:id', async (req, res) => {
 });
 
 // >>> ADIM 8: POST, PUT and PATCH for books go here
+// MongoDB does not check that a referenced author exists: we do it ourselves
+async function authorExists(authorId) {
+  return isValidId(authorId) && (await Author.exists({ _id: authorId })) !== null;
+}
+const AUTHOR_MISSING = 'author must be the id of an existing author';
+
+// POST /api/books -> create a book (201 + Location)
+app.post('/api/books', async (req, res) => {
+  if (!isPlainObject(req.body)) {
+    return res.status(400).json({ error: 'Request body must be a JSON object' });
+  }
+  const data = withoutIds(req.body);
+  if (data.author !== undefined && !(await authorExists(data.author))) {
+    return res.status(400).json({ error: AUTHOR_MISSING });
+  }
+
+  try {
+    const book = await Book.create(data); // schema validation + unique index
+    await book.populate('author', 'name');
+    res.status(201).location(`/api/books/${book.id}`).json(book);
+  } catch (err) {
+    sendDbError(err, res);
+  }
+});
+
+// PUT /api/books/:id -> replace with a complete body (find -> change -> save)
+app.put('/api/books/:id', async (req, res) => {
+  if (!isValidId(req.params.id)) {
+    return res.status(400).json({ error: 'id must be a valid ObjectId (24 hex characters)' });
+  }
+  if (!isPlainObject(req.body)) {
+    return res.status(400).json({ error: 'Request body must be a JSON object' });
+  }
+  const data = withoutIds(req.body);
+  if (data.author !== undefined && !(await authorExists(data.author))) {
+    return res.status(400).json({ error: AUTHOR_MISSING });
+  }
+
+  try {
+    const book = await Book.findById(req.params.id);
+    if (!book) {
+      return res.status(404).json({ error: `No book with id ${req.params.id}` });
+    }
+    // Complete body: optional fields that were omitted go back to their defaults
+    book.set({
+      title: data.title,
+      author: data.author,
+      year: data.year,
+      genre: data.genre ?? 'other',
+      read: data.read ?? false,
+      rating: data.rating ?? null,
+      tags: data.tags ?? [],
+    });
+    await book.save(); // validates the WHOLE document
+    await book.populate('author', 'name');
+    res.json(book);
+  } catch (err) {
+    sendDbError(err, res);
+  }
+});
+
+// PATCH /api/books/:id -> change only the fields sent (find -> change -> save)
+app.patch('/api/books/:id', async (req, res) => {
+  if (!isValidId(req.params.id)) {
+    return res.status(400).json({ error: 'id must be a valid ObjectId (24 hex characters)' });
+  }
+  if (!isPlainObject(req.body)) {
+    return res.status(400).json({ error: 'Request body must be a JSON object' });
+  }
+  const data = withoutIds(req.body);
+  if (data.author !== undefined && !(await authorExists(data.author))) {
+    return res.status(400).json({ error: AUTHOR_MISSING });
+  }
+
+  try {
+    const book = await Book.findById(req.params.id);
+    if (!book) {
+      return res.status(404).json({ error: `No book with id ${req.params.id}` });
+    }
+    book.set(data);    // only the fields that were sent; unknown fields are ignored (strict mode)
+    await book.save(); // validates the WHOLE document, so the rating rule still works
+    await book.populate('author', 'name');
+    res.json(book);
+  } catch (err) {
+    sendDbError(err, res);
+  }
+});
 
 // >>> ADIM 9: DELETE for books and GET /api/stats go here
 
