@@ -275,6 +275,82 @@ app.get('/api/stats', async (req, res) => {
 
 // >>> ADIM 10: author routes go here
 
+// --- Author routes ---
+
+// GET /api/authors -> all authors, sorted by name
+app.get('/api/authors', async (req, res) => {
+  const authors = await Author.find().sort({ name: 1 });
+  res.json(authors);
+});
+
+// GET /api/authors/:id -> one author
+app.get('/api/authors/:id', async (req, res) => {
+  if (!isValidId(req.params.id)) {
+    return res.status(400).json({ error: 'id must be a valid ObjectId (24 hex characters)' });
+  }
+  const author = await Author.findById(req.params.id);
+  if (!author) {
+    return res.status(404).json({ error: `No author with id ${req.params.id}` });
+  }
+  res.json(author);
+});
+
+// POST /api/authors -> create an author (201 + Location); same name -> 409 from the unique index
+app.post('/api/authors', async (req, res) => {
+  if (!isPlainObject(req.body)) {
+    return res.status(400).json({ error: 'Request body must be a JSON object' });
+  }
+  try {
+    const author = await Author.create(withoutIds(req.body));
+    res.status(201).location(`/api/authors/${author.id}`).json(author);
+  } catch (err) {
+    sendDbError(err, res);
+  }
+});
+
+// PATCH /api/authors/:id -> change only the fields sent (find -> change -> save)
+app.patch('/api/authors/:id', async (req, res) => {
+  if (!isValidId(req.params.id)) {
+    return res.status(400).json({ error: 'id must be a valid ObjectId (24 hex characters)' });
+  }
+  if (!isPlainObject(req.body)) {
+    return res.status(400).json({ error: 'Request body must be a JSON object' });
+  }
+  try {
+    const author = await Author.findById(req.params.id);
+    if (!author) {
+      return res.status(404).json({ error: `No author with id ${req.params.id}` });
+    }
+    author.set(withoutIds(req.body));
+    await author.save();
+    res.json(author);
+  } catch (err) {
+    sendDbError(err, res);
+  }
+});
+
+// DELETE /api/authors/:id -> 204, but 409 while the author still has books
+app.delete('/api/authors/:id', async (req, res) => {
+  if (!isValidId(req.params.id)) {
+    return res.status(400).json({ error: 'id must be a valid ObjectId (24 hex characters)' });
+  }
+  const author = await Author.findById(req.params.id);
+  if (!author) {
+    return res.status(404).json({ error: `No author with id ${req.params.id}` });
+  }
+
+  // MongoDB will not protect the references for us: we check ourselves
+  const bookCount = await Book.countDocuments({ author: author._id });
+  if (bookCount > 0) {
+    return res.status(409).json({
+      error: `Cannot delete ${author.name}: they still have ${bookCount} book(s). Delete those books first.`,
+    });
+  }
+
+  await author.deleteOne();
+  res.status(204).end();
+});
+
 // --- 404 for any unknown /api path (after all routes) ---
 app.use('/api', (req, res) => {
   res.status(404).json({ error: 'Not found' });
