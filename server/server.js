@@ -330,6 +330,7 @@ app.patch('/api/authors/:id', async (req, res) => {
 });
 
 // DELETE /api/authors/:id -> 204, but 409 while the author still has books
+
 app.delete('/api/authors/:id', async (req, res) => {
   if (!isValidId(req.params.id)) {
     return res.status(400).json({ error: 'id must be a valid ObjectId (24 hex characters)' });
@@ -350,7 +351,6 @@ app.delete('/api/authors/:id', async (req, res) => {
   await author.deleteOne();
   res.status(204).end();
 });
-
 // --- 404 for any unknown /api path (after all routes) ---
 app.use('/api', (req, res) => {
   res.status(404).json({ error: 'Not found' });
