@@ -3,7 +3,11 @@ export default function BookList({ books, onEdit, onToggleRead, onRate, onDelete
     <ul className="book-list">
       {books.map((book) => (
         <li key={book.id}>
-          <strong>{book.title}</strong> by {book.author?.name} ({book.year}), {book.genre}          <label>
+          <strong>{book.title}</strong> by {book.author?.name ?? 'unknown author'} ({book.year}), {book.genre}
+          {book.tags.map((tag) => (
+            <span key={tag} className="tag">#{tag}</span>
+          ))}
+          <label>
             <input type="checkbox" checked={book.read} onChange={() => onToggleRead(book)} /> Read
           </label>
           <select
