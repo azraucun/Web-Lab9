@@ -9,11 +9,13 @@ import {
   replaceBook,
   deleteBook,
 } from './booksStore.js';
+import mongoose from 'mongoose';
 
 // --- Configuration ---
 const app = express();
 const PORT = process.env.PORT || 3000;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
+const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/readinglist';
 
 // --- Middleware (before the routes) ---
 app.use((req, res, next) => {
@@ -23,7 +25,7 @@ app.use((req, res, next) => {
 app.use(cors({ origin: CLIENT_ORIGIN })); // only our client's exact origin, not "*"
 app.use(express.json());
 
-// --- Helpers ---
+
 function compareBooks(a, b, field) {
   if (field === 'title' || field === 'author') {
     return a[field].localeCompare(b[field]);
@@ -31,9 +33,7 @@ function compareBooks(a, b, field) {
   return a[field] - b[field];
 }
 
-// --- Routes ---
 
-// GET /api/books -> list with filter, search, sort and pagination
 app.get('/api/books', async (req, res) => {
   const { error, options } = parseListQuery(req.query);
   if (error) {
@@ -42,7 +42,6 @@ app.get('/api/books', async (req, res) => {
 
   const books = await getAllBooks();
 
-  // filter() always returns a NEW array, so the stored array is never changed
   const filtered = books.filter((book) => {
     if (options.genre !== undefined && book.genre !== options.genre) return false;
     if (options.read !== undefined && book.read !== options.read) return false;
@@ -56,7 +55,6 @@ app.get('/api/books', async (req, res) => {
     return true;
   });
 
-  // sort a COPY; books without a rating always go last
   const sorted = [...filtered].sort((a, b) => {
     if (options.sort === 'rating') {
       if (a.rating === null && b.rating === null) return 0;
@@ -109,7 +107,6 @@ app.post('/api/books', async (req, res) => {
   res.status(201).location(`/api/books/${created.id}`).json(created);
 });
 
-// PUT /api/books/:id -> replace a book with a complete body
 app.put('/api/books/:id', async (req, res) => {
   const id = parseId(req.params.id);
   if (id === null) {
@@ -141,7 +138,6 @@ app.put('/api/books/:id', async (req, res) => {
   res.json(updated);
 });
 
-// PATCH /api/books/:id -> change only the fields that were sent
 app.patch('/api/books/:id', async (req, res) => {
   const id = parseId(req.params.id);
   if (id === null) {
@@ -173,7 +169,6 @@ app.patch('/api/books/:id', async (req, res) => {
   res.json(updated);
 });
 
-// DELETE /api/books/:id -> 204 with no body
 app.delete('/api/books/:id', async (req, res) => {
   const id = parseId(req.params.id);
   if (id === null) {
@@ -188,7 +183,6 @@ app.delete('/api/books/:id', async (req, res) => {
   res.status(204).end();
 });
 
-// GET /api/stats -> computed from the current data on every request
 app.get('/api/stats', async (req, res) => {
   const books = await getAllBooks();
   const readCount = books.filter((book) => book.read).length;
@@ -210,17 +204,14 @@ app.get('/api/stats', async (req, res) => {
   });
 });
 
-// GET /api/crash -> deliberately throws inside an async handler (documented in README)
 app.get('/api/crash', async () => {
   throw new Error('Deliberate crash to test the error handler');
 });
 
-// --- 404 for any unknown /api path (after all routes) ---
 app.use('/api', (req, res) => {
   res.status(404).json({ error: 'Not found' });
 });
 
-// --- Error-handling middleware (4 parameters, last) ---
 app.use((err, req, res, next) => {
   if (err.type === 'entity.parse.failed') {
     return res.status(400).json({ error: 'Request body is not valid JSON' });
@@ -229,7 +220,14 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Something went wrong' });
 });
 
-// --- Start ---
+try {
+  await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
+  console.log(`Connected to MongoDB at ${MONGODB_URI}`);
+} catch (err) {
+  console.error(`Cannot connect to MongoDB at ${MONGODB_URI}: ${err.message}`);
+  process.exit(1);
+}
+
 app.listen(PORT, () => {
   console.log(`API running at http://localhost:${PORT}`);
   console.log(`CORS allowed origin: ${CLIENT_ORIGIN}`);
