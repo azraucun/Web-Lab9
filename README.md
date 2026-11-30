@@ -488,28 +488,27 @@ Besides the default `_id_` index there is `title_1_author_1` with `unique: true`
 
 ## Reasoning questions
 
-<!-- Answer in your own words (2-4 sentences each). Experiments must really be done. -->
-
 ### 1. Persistence
-<!-- experiment -->
+After restarting the server, `GET /api/stats` still returned `total: 9`, because the books are stored in MongoDB and not in the server's memory. After `docker compose down` and `docker compose up -d` the total was still 9: `down` removed the container, but not the named volume. After `docker compose down -v` and `up -d` the total was `0` (with `averageRating: null` and an empty `byGenre`), because `-v` also deleted the volume (`Volume web-lab9_mongo-data Removed`). The part of `compose.yaml` that explains this is `volumes: - mongo-data:/data/db`: MongoDB writes its files to `/data/db`, and that folder lives in the named volume `mongo-data`, which survives the removal of the container.
 
 ### 2. `unique`
-<!-- experiment -->
+Creating the same book twice (`Test Book`, then `test book` for the same author) failed with a **`MongoServerError`** with code **`11000`** (duplicate key), not with a `ValidationError`. `unique` is not a validator: it creates a unique **index**, and it is MongoDB that rejects the second write when it tries to insert the same key, so Mongoose cannot report it while validating the document. My helper `sendDbError` checks `err.code === 11000` and answers `409` with `{ "error": "A record with the same title and author already exists" }` (evidence 6).
 
 ### 3. Update validators
-<!-- experiment -->
+In a scratch script I changed the year of `The Hobbit` with `findByIdAndUpdate`. With **no options** the update succeeded and the book was saved with `year: 3000`, an invalid value, because validators are **off** by default for update queries. With `runValidators: true` the same kind of update failed with `ValidationError: year must be an integer between 1000 and the current year` (afterwards I set the year back to 1937). Even with `runValidators`, a custom validator runs against the update query and not against the document, so `this.read` is not available and the rating rule could not work when only `rating` or only `read` is sent. That is why `PATCH` and `PUT` use find → change → `save()`: `save()` validates the **whole** document, with every rule.
 
 ### 4. Not found vs invalid
-<!-- -->
+A **malformed** id, such as `abc`, cannot be an ObjectId at all, while a **well-formed** id such as `6b0d00000000000000000000` has the right format (24 hex characters) but no document has it. Given a malformed id, Mongoose cannot cast it and throws a `CastError`; given a well-formed id that matches nothing, `findById` simply resolves to `null`, which is not an error. My API checks the id with `mongoose.isObjectIdOrHexString` first and answers `400` for a malformed id, and answers `404` when the query returns `null` (evidence 9 and 10).
 
 ### 5. Embedding vs referencing
-<!-- -->
+Tags are embedded because they are a few short strings that belong only to their book, have no data of their own and are always shown together with the book, so one read returns everything. An author is referenced because one author is shared by many books and has their own fields (`name`, `born`): storing the author once means a change, such as fixing a name, happens in one place instead of in every book. If tags got their own data, for example a description and a colour shared by all books, or a page that lists and renames tags, I would move them into a `Tag` collection and reference them.
 
 ### 6. Integrity and `populate`
-<!-- experiment -->
+I commented out the book-count check and deleted George Orwell: the server answered `204`, although he still had two books. When I then requested `Animal Farm`, the book was still there but its author was `"author": null`: the book still stores Orwell's ObjectId, `populate` looked for it in `authors`, found nothing and put `null` in its place. MongoDB does not protect references like a foreign key does, so the check in my code (`409` while the author has books) is what keeps the data consistent; I put the check back afterwards and re-seeded.
+For a list of ten books, `populate` is not a join: Mongoose sends **two** queries, one to `books` for the ten books and then one to `authors` with `{ _id: { $in: [...] } }` for all their (distinct) author ids, and it stitches the names into the books in JavaScript.
 
 ### 7. Secrets and configuration
-<!-- -->
+The real connection string is in `server/.env`, which is listed in `.gitignore` and never committed. `server/.env.example` (committed) only documents the variable with a local placeholder value, and `server.js` and `seed.js` contain only the local default `mongodb://127.0.0.1:27017/readinglist`, which has no password. A classmate copies `.env.example` to `.env` and changes `MONGODB_URI` there, and a hosted database such as Atlas is used by setting `MONGODB_URI` in the environment of the server; the scripts load it with `--env-file=.env`, so no code has to change.
 
 ---
 
