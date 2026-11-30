@@ -232,6 +232,47 @@ app.patch('/api/books/:id', async (req, res) => {
 
 // >>> ADIM 9: DELETE for books and GET /api/stats go here
 
+// DELETE /api/books/:id -> 204 with no body
+app.delete('/api/books/:id', async (req, res) => {
+  if (!isValidId(req.params.id)) {
+    return res.status(400).json({ error: 'id must be a valid ObjectId (24 hex characters)' });
+  }
+  const book = await Book.findByIdAndDelete(req.params.id);
+  if (!book) {
+    return res.status(404).json({ error: `No book with id ${req.params.id}` });
+  }
+  res.status(204).end();
+});
+
+// GET /api/stats -> computed by the database on every request ($group)
+app.get('/api/stats', async (req, res) => {
+  const [summaryRows, genreRows] = await Promise.all([
+    Book.aggregate([
+      {
+        $group: {
+          _id: null,
+          total: { $sum: 1 },
+          read: { $sum: { $cond: ['$read', 1, 0] } },
+          averageRating: { $avg: '$rating' }, // $avg skips null ratings
+        },
+      },
+    ]),
+    Book.aggregate([{ $group: { _id: '$genre', count: { $sum: 1 } } }, { $sort: { _id: 1 } }]),
+  ]);
+
+  const summary = summaryRows[0] ?? { total: 0, read: 0, averageRating: null };
+  const byGenre = Object.fromEntries(genreRows.map((row) => [row._id, row.count]));
+
+  res.json({
+    total: summary.total,
+    read: summary.read,
+    unread: summary.total - summary.read,
+    averageRating:
+      summary.averageRating === null ? null : Math.round(summary.averageRating * 10) / 10,
+    byGenre,
+  });
+});
+
 // >>> ADIM 10: author routes go here
 
 // --- 404 for any unknown /api path (after all routes) ---
