@@ -4,19 +4,17 @@ import mongoose from 'mongoose';
 import Book, { GENRES } from './models/Book.js';
 import Author from './models/Author.js';
 import { PORT, CLIENT_ORIGIN, MONGODB_URI } from './config.js';
+import { requestLogger, validateId } from './middleware/common.js';
 
-// --- Configuration ---
 const app = express();
 
-// --- Middleware (before the routes) ---
-app.use((req, res, next) => {
-  console.log(`[${new Date().toISOString()}] ${req.method} ${req.originalUrl}`);
-  next();
-});
+// --- Middleware (order matters, see README) ---
+app.use(requestLogger); // first: it sees every request, also the ones that fail later
 app.use(
   cors({
     origin: CLIENT_ORIGIN, // only our client's exact origin, not "*"
-    exposedHeaders: ['X-Total-Count', 'Location'], // let the browser read these headers
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    exposedHeaders: ['X-Total-Count', 'Location'],
   })
 );
 app.use(express.json());
@@ -45,18 +43,16 @@ function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-// The id in a request body is ignored (also _id and the timestamps)
+// Fields a client may never set in a body: ids, timestamps and the owner
 function withoutIds(body) {
-  const { id, _id, createdAt, updatedAt, ...rest } = body;
+  const { id, _id, createdAt, updatedAt, owner, ...rest } = body;
   return rest;
 }
 
-// Escape regex special characters so user text is searched literally
 function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// Checks the query string of GET /api/books. Returns { error } or { filter, sort, limit, page }.
 const SORT_FIELDS = ['title', 'year', 'rating', 'createdAt'];
 const QUERY_NAMES = ['genre', 'read', 'author', 'tag', 'q', 'sort', 'order', 'limit', 'page'];
 
@@ -83,7 +79,7 @@ function parseListQuery(query) {
   }
   if (tag !== undefined) {
     if (tag.trim() === '') return { error: 'tag must not be empty' };
-    filter.tags = tag.trim().toLowerCase(); // matches books whose tags array contains it
+    filter.tags = tag.trim().toLowerCase();
   }
   if (q !== undefined && q.trim() !== '') {
     filter.title = new RegExp(escapeRegex(q.trim()), 'i');
@@ -101,52 +97,41 @@ function parseListQuery(query) {
   }
 
   const direction = order === 'desc' ? -1 : 1;
-  return {
-    filter,
-    sort: { [sort]: direction, _id: direction }, // _id as tie-breaker keeps pages stable
-    limit: limitNumber,
-    page: pageNumber,
-  };
+  return { filter, sort: { [sort]: direction, _id: direction }, limit: limitNumber, page: pageNumber };
 }
+
+async function authorExists(authorId) {
+  return isValidId(authorId) && (await Author.exists({ _id: authorId })) !== null;
+}
+const AUTHOR_MISSING = 'author must be the id of an existing author';
+
+// >>> ADIM 6: auth routes (register, login, me) go here
+
+// >>> ADIM 7: requireAuth on the /api/books, /api/stats and /api/authors prefixes goes here
 
 // --- Book routes ---
 
-// GET /api/books -> one page of books + total in X-Total-Count
 app.get('/api/books', async (req, res) => {
   const parsed = parseListQuery(req.query);
   if (parsed.error) {
     return res.status(400).json({ error: parsed.error });
   }
   const { filter, sort, limit, page } = parsed;
-
   const [books, total] = await Promise.all([
     Book.find(filter).sort(sort).skip((page - 1) * limit).limit(limit).populate('author', 'name'),
     Book.countDocuments(filter),
   ]);
-
   res.set('X-Total-Count', String(total)).json(books);
 });
 
-// GET /api/books/:id -> one book with its author populated
-app.get('/api/books/:id', async (req, res) => {
-  if (!isValidId(req.params.id)) {
-    return res.status(400).json({ error: 'id must be a valid ObjectId (24 hex characters)' });
-  }
+app.get('/api/books/:id', validateId, async (req, res) => {
   const book = await Book.findById(req.params.id).populate('author', 'name');
   if (!book) {
-    return res.status(404).json({ error: `No book with id ${req.params.id}` });
+    return res.status(404).json({ error: 'Book not found' });
   }
   res.json(book);
 });
 
-// >>> ADIM 8: POST, PUT and PATCH for books go here
-// MongoDB does not check that a referenced author exists: we do it ourselves
-async function authorExists(authorId) {
-  return isValidId(authorId) && (await Author.exists({ _id: authorId })) !== null;
-}
-const AUTHOR_MISSING = 'author must be the id of an existing author';
-
-// POST /api/books -> create a book (201 + Location)
 app.post('/api/books', async (req, res) => {
   if (!isPlainObject(req.body)) {
     return res.status(400).json({ error: 'Request body must be a JSON object' });
@@ -155,9 +140,8 @@ app.post('/api/books', async (req, res) => {
   if (data.author !== undefined && !(await authorExists(data.author))) {
     return res.status(400).json({ error: AUTHOR_MISSING });
   }
-
   try {
-    const book = await Book.create(data); // schema validation + unique index
+    const book = await Book.create(data);
     await book.populate('author', 'name');
     res.status(201).location(`/api/books/${book.id}`).json(book);
   } catch (err) {
@@ -165,11 +149,7 @@ app.post('/api/books', async (req, res) => {
   }
 });
 
-// PUT /api/books/:id -> replace with a complete body (find -> change -> save)
-app.put('/api/books/:id', async (req, res) => {
-  if (!isValidId(req.params.id)) {
-    return res.status(400).json({ error: 'id must be a valid ObjectId (24 hex characters)' });
-  }
+app.put('/api/books/:id', validateId, async (req, res) => {
   if (!isPlainObject(req.body)) {
     return res.status(400).json({ error: 'Request body must be a JSON object' });
   }
@@ -177,13 +157,11 @@ app.put('/api/books/:id', async (req, res) => {
   if (data.author !== undefined && !(await authorExists(data.author))) {
     return res.status(400).json({ error: AUTHOR_MISSING });
   }
-
   try {
     const book = await Book.findById(req.params.id);
     if (!book) {
-      return res.status(404).json({ error: `No book with id ${req.params.id}` });
+      return res.status(404).json({ error: 'Book not found' });
     }
-    // Complete body: optional fields that were omitted go back to their defaults
     book.set({
       title: data.title,
       author: data.author,
@@ -193,7 +171,7 @@ app.put('/api/books/:id', async (req, res) => {
       rating: data.rating ?? null,
       tags: data.tags ?? [],
     });
-    await book.save(); // validates the WHOLE document
+    await book.save();
     await book.populate('author', 'name');
     res.json(book);
   } catch (err) {
@@ -201,11 +179,7 @@ app.put('/api/books/:id', async (req, res) => {
   }
 });
 
-// PATCH /api/books/:id -> change only the fields sent (find -> change -> save)
-app.patch('/api/books/:id', async (req, res) => {
-  if (!isValidId(req.params.id)) {
-    return res.status(400).json({ error: 'id must be a valid ObjectId (24 hex characters)' });
-  }
+app.patch('/api/books/:id', validateId, async (req, res) => {
   if (!isPlainObject(req.body)) {
     return res.status(400).json({ error: 'Request body must be a JSON object' });
   }
@@ -213,14 +187,13 @@ app.patch('/api/books/:id', async (req, res) => {
   if (data.author !== undefined && !(await authorExists(data.author))) {
     return res.status(400).json({ error: AUTHOR_MISSING });
   }
-
   try {
     const book = await Book.findById(req.params.id);
     if (!book) {
-      return res.status(404).json({ error: `No book with id ${req.params.id}` });
+      return res.status(404).json({ error: 'Book not found' });
     }
-    book.set(data);    // only the fields that were sent; unknown fields are ignored (strict mode)
-    await book.save(); // validates the WHOLE document, so the rating rule still works
+    book.set(data);
+    await book.save();
     await book.populate('author', 'name');
     res.json(book);
   } catch (err) {
@@ -228,21 +201,14 @@ app.patch('/api/books/:id', async (req, res) => {
   }
 });
 
-// >>> ADIM 9: DELETE for books and GET /api/stats go here
-
-// DELETE /api/books/:id -> 204 with no body
-app.delete('/api/books/:id', async (req, res) => {
-  if (!isValidId(req.params.id)) {
-    return res.status(400).json({ error: 'id must be a valid ObjectId (24 hex characters)' });
-  }
+app.delete('/api/books/:id', validateId, async (req, res) => {
   const book = await Book.findByIdAndDelete(req.params.id);
   if (!book) {
-    return res.status(404).json({ error: `No book with id ${req.params.id}` });
+    return res.status(404).json({ error: 'Book not found' });
   }
   res.status(204).end();
 });
 
-// GET /api/stats -> computed by the database on every request ($group)
 app.get('/api/stats', async (req, res) => {
   const [summaryRows, genreRows] = await Promise.all([
     Book.aggregate([
@@ -251,49 +217,38 @@ app.get('/api/stats', async (req, res) => {
           _id: null,
           total: { $sum: 1 },
           read: { $sum: { $cond: ['$read', 1, 0] } },
-          averageRating: { $avg: '$rating' }, // $avg skips null ratings
+          averageRating: { $avg: '$rating' },
         },
       },
     ]),
     Book.aggregate([{ $group: { _id: '$genre', count: { $sum: 1 } } }, { $sort: { _id: 1 } }]),
   ]);
-
   const summary = summaryRows[0] ?? { total: 0, read: 0, averageRating: null };
   const byGenre = Object.fromEntries(genreRows.map((row) => [row._id, row.count]));
-
   res.json({
     total: summary.total,
     read: summary.read,
     unread: summary.total - summary.read,
-    averageRating:
-      summary.averageRating === null ? null : Math.round(summary.averageRating * 10) / 10,
+    averageRating: summary.averageRating === null ? null : Math.round(summary.averageRating * 10) / 10,
     byGenre,
   });
 });
 
-// >>> ADIM 10: author routes go here
-
 // --- Author routes ---
 
-// GET /api/authors -> all authors, sorted by name
 app.get('/api/authors', async (req, res) => {
   const authors = await Author.find().sort({ name: 1 });
   res.json(authors);
 });
 
-// GET /api/authors/:id -> one author
-app.get('/api/authors/:id', async (req, res) => {
-  if (!isValidId(req.params.id)) {
-    return res.status(400).json({ error: 'id must be a valid ObjectId (24 hex characters)' });
-  }
+app.get('/api/authors/:id', validateId, async (req, res) => {
   const author = await Author.findById(req.params.id);
   if (!author) {
-    return res.status(404).json({ error: `No author with id ${req.params.id}` });
+    return res.status(404).json({ error: 'Author not found' });
   }
   res.json(author);
 });
 
-// POST /api/authors -> create an author (201 + Location); same name -> 409 from the unique index
 app.post('/api/authors', async (req, res) => {
   if (!isPlainObject(req.body)) {
     return res.status(400).json({ error: 'Request body must be a JSON object' });
@@ -306,18 +261,14 @@ app.post('/api/authors', async (req, res) => {
   }
 });
 
-// PATCH /api/authors/:id -> change only the fields sent (find -> change -> save)
-app.patch('/api/authors/:id', async (req, res) => {
-  if (!isValidId(req.params.id)) {
-    return res.status(400).json({ error: 'id must be a valid ObjectId (24 hex characters)' });
-  }
+app.patch('/api/authors/:id', validateId, async (req, res) => {
   if (!isPlainObject(req.body)) {
     return res.status(400).json({ error: 'Request body must be a JSON object' });
   }
   try {
     const author = await Author.findById(req.params.id);
     if (!author) {
-      return res.status(404).json({ error: `No author with id ${req.params.id}` });
+      return res.status(404).json({ error: 'Author not found' });
     }
     author.set(withoutIds(req.body));
     await author.save();
@@ -327,28 +278,21 @@ app.patch('/api/authors/:id', async (req, res) => {
   }
 });
 
-// DELETE /api/authors/:id -> 204, but 409 while the author still has books
-
-app.delete('/api/authors/:id', async (req, res) => {
-  if (!isValidId(req.params.id)) {
-    return res.status(400).json({ error: 'id must be a valid ObjectId (24 hex characters)' });
-  }
+app.delete('/api/authors/:id', validateId, async (req, res) => {
   const author = await Author.findById(req.params.id);
   if (!author) {
-    return res.status(404).json({ error: `No author with id ${req.params.id}` });
+    return res.status(404).json({ error: 'Author not found' });
   }
-
-  // MongoDB will not protect the references for us: we check ourselves
-  const bookCount = await Book.countDocuments({ author: author._id });
+  const bookCount = await Book.countDocuments({ author: author._id }); // books of ANY user
   if (bookCount > 0) {
     return res.status(409).json({
       error: `Cannot delete ${author.name}: they still have ${bookCount} book(s). Delete those books first.`,
     });
   }
-
   await author.deleteOne();
   res.status(204).end();
 });
+
 // --- 404 for any unknown /api path (after all routes) ---
 app.use('/api', (req, res) => {
   res.status(404).json({ error: 'Not found' });
@@ -367,7 +311,7 @@ app.use((err, req, res, next) => {
 try {
   await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
   console.log(`Connected to MongoDB at ${MONGODB_URI}`);
-  await Promise.all([Author.init(), Book.init()]); // indexes are ready before we listen
+  await Promise.all([Author.init(), Book.init()]);
   console.log('Indexes are ready');
 } catch (err) {
   console.error(`Cannot connect to MongoDB at ${MONGODB_URI}: ${err.message}`);
@@ -378,4 +322,3 @@ app.listen(PORT, () => {
   console.log(`API running at http://localhost:${PORT}`);
   console.log(`CORS allowed origin: ${CLIENT_ORIGIN}`);
 });
-
