@@ -5,6 +5,9 @@ import Book, { GENRES } from './models/Book.js';
 import Author from './models/Author.js';
 import { PORT, CLIENT_ORIGIN, MONGODB_URI } from './config.js';
 import { requestLogger, validateId } from './middleware/common.js';
+import bcrypt from 'bcrypt';
+import User from './models/User.js';
+import { requireAuth, requireRole, signToken } from './middleware/auth.js';
 
 const app = express();
 
@@ -105,7 +108,62 @@ async function authorExists(authorId) {
 }
 const AUTHOR_MISSING = 'author must be the id of an existing author';
 
-// >>> ADIM 6: auth routes (register, login, me) go here
+// --- Auth routes (PUBLIC: registered before any requireAuth line) ---
+
+const BCRYPT_COST = 12;
+// Used when the email is unknown, so a login takes the same time either way
+const DUMMY_HASH = await bcrypt.hash('not-a-real-password-just-for-timing', BCRYPT_COST);
+
+// POST /api/auth/register -> 201 with the user (never the hash)
+app.post('/api/auth/register', async (req, res) => {
+  const { email, password } = req.body ?? {};
+  if (typeof email !== 'string' || typeof password !== 'string') {
+    return res.status(400).json({ error: 'email and password are required and must be strings' });
+  }
+  if (password.length < 8) {
+    return res.status(400).json({ error: 'password must be at least 8 characters long' });
+  }
+  if (Buffer.byteLength(password, 'utf8') > 72) {
+    return res.status(400).json({ error: 'password must be at most 72 bytes long' }); // bcrypt's limit
+  }
+
+  try {
+    const passwordHash = await bcrypt.hash(password, BCRYPT_COST);
+    // Only the fields we expect: a "role" (or anything else) in the body is ignored
+    const user = await User.create({ email, passwordHash });
+    res.status(201).json(user);
+  } catch (err) {
+    sendDbError(err, res); // duplicate email -> 409 (index 11000), invalid email -> 400
+  }
+});
+
+// POST /api/auth/login -> 200 with { token, user }
+app.post('/api/auth/login', async (req, res) => {
+  const { email, password } = req.body ?? {};
+  if (typeof email !== 'string' || typeof password !== 'string') {
+    return res.status(400).json({ error: 'email and password are required and must be strings' });
+  }
+
+  const user = await User.findOne({ email: email.trim().toLowerCase() }).select('+passwordHash');
+  // Always run bcrypt.compare, against a dummy hash when the email is unknown
+  const passwordMatches = await bcrypt.compare(password, user ? user.passwordHash : DUMMY_HASH);
+
+  if (!user || !passwordMatches) {
+    // SAME status, message and header for an unknown email and a wrong password
+    return res
+      .status(401)
+      .set('WWW-Authenticate', 'Bearer')
+      .json({ error: 'Invalid email or password' });
+  }
+
+  res.json({ token: signToken(user), user });
+});
+
+// GET /api/me -> the user the token belongs to
+app.get('/api/me', requireAuth, (req, res) => {
+  res.json(req.user);
+});
+
 
 // >>> ADIM 7: requireAuth on the /api/books, /api/stats and /api/authors prefixes goes here
 
@@ -235,6 +293,8 @@ app.get('/api/stats', async (req, res) => {
 });
 
 // --- Author routes ---
+
+
 
 app.get('/api/authors', async (req, res) => {
   const authors = await Author.find().sort({ name: 1 });
