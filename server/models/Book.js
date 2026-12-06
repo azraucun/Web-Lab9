@@ -17,6 +17,11 @@ const bookSchema = new mongoose.Schema(
       ref: 'Author', // a REFERENCE to a document in the authors collection
       required: [true, 'author is required'],
     },
+    owner: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User', // every book belongs to one user; set by the SERVER, never by the client
+      required: [true, 'owner is required'],
+    },
     year: {
       type: Number,
       required: [true, 'year is required'],
@@ -75,10 +80,8 @@ const bookSchema = new mongoose.Schema(
   }
 );
 
-// Unique title + author. The collation (strength 2) ignores upper/lower case,
-// so "Dune" and "dune" by the same author count as the same book.
 bookSchema.index(
-  { title: 1, author: 1 },
+  { owner: 1, title: 1, author: 1 },
   { unique: true, collation: { locale: 'en', strength: 2 } }
 );
 
