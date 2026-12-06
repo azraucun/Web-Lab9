@@ -3,12 +3,10 @@ import cors from 'cors';
 import mongoose from 'mongoose';
 import Book, { GENRES } from './models/Book.js';
 import Author from './models/Author.js';
+import { PORT, CLIENT_ORIGIN, MONGODB_URI } from './config.js';
 
 // --- Configuration ---
 const app = express();
-const PORT = process.env.PORT || 3000;
-const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
-const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/readinglist';
 
 // --- Middleware (before the routes) ---
 app.use((req, res, next) => {
@@ -380,3 +378,4 @@ app.listen(PORT, () => {
   console.log(`API running at http://localhost:${PORT}`);
   console.log(`CORS allowed origin: ${CLIENT_ORIGIN}`);
 });
+
