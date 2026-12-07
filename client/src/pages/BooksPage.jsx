@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router';
 import * as booksApi from '../api/books.js';
 import * as authorsApi from '../api/authors.js';
 import { useAuth } from '../AuthContext.jsx';
@@ -164,7 +165,10 @@ export default function BooksPage() {
         <span>
           Signed in as <strong>{user.email}</strong> ({user.role})
         </span>
-        <button type="button" onClick={logout}>Log out</button>
+        <span>
+          <Link to="/account">My account</Link>{' '}
+          <button type="button" onClick={logout}>Log out</button>
+        </span>
       </header>
 
       <h1>Reading List</h1>
