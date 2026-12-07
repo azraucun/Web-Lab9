@@ -170,6 +170,14 @@ app.use('/api/books', requireAuth);
 app.use('/api/stats', requireAuth);
 app.use('/api/authors', requireAuth);
 
+// EXPERIMENT: cors AFTER requireAuth (wrong order on purpose)
+app.use(
+  cors({
+    origin: CLIENT_ORIGIN,
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    exposedHeaders: ['X-Total-Count', 'Location'],
+  })
+);
 // --- Book routes: EVERY query includes the owner ---
 
 app.get('/api/books', async (req, res) => {

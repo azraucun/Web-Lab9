@@ -547,11 +547,72 @@ Both relationships are stored as **ObjectId references**: `author` points to a d
 
 ## Preflight (`OPTIONS`) in the Network tab
 
-<!-- PREFLIGHT -->
+Written description of Chrome DevTools → Network (filter **All**, **Disable cache** on), after logging in as Alice and reloading the books page.
+
+Every API call of the page appears **twice**: first a row with Type **`preflight`** and status **204**, then the real `fetch` row. The browser sends the preflight because the request is cross-origin (`localhost:5173` → `localhost:3000`) and carries a non-simple header, `Authorization`.
+
+Details of the preflight for `GET /api/books?order=asc&page=1&limit=5`:
+
+| | |
+| --- | --- |
+| Request URL | `http://localhost:3000/api/books?order=asc&page=1&limit=5` |
+| Request Method | **`OPTIONS`** |
+| Status Code | **`204 No Content`** |
+| Request header `Access-Control-Request-Method` | `GET` |
+| Request header `Access-Control-Request-Headers` | **`authorization`** |
+| Response header `Access-Control-Allow-Origin` | **`http://localhost:5173`** (the single allowed origin, not `*`) |
+| Response header `Access-Control-Allow-Headers` | **`Content-Type,Authorization`** |
+| Response header `Access-Control-Allow-Methods` | `GET,HEAD,PUT,PATCH,POST,DELETE` |
+| Response header `Access-Control-Expose-Headers` | `X-Total-Count,Location` |
+| Response header `Content-Length` | `0` |
+
+The preflight itself carries **no** `Authorization` header and is answered by `cors`, which is registered **before** `requireAuth`, so it never needs a token. Because `Access-Control-Allow-Headers` contains `Authorization` and the origin matches, the browser then sends the real `GET` with the Bearer token. (Safari's Web Inspector does not list preflight requests as separate rows, so I used Chrome.)
+
 
 
 ---
 
 ## Reasoning questions
 
-<!-- STEP 18 -->
+### 1. Order
+When I moved `app.use(cors(...))` below the `requireAuth` prefix lines, the browser console showed a red error ending in **"has been blocked by CORS policy"** and the page could not load its data. The request that fails first is the browser's own `OPTIONS` **preflight**: a preflight never carries the `Authorization` header, so `requireAuth` answered it with `401` before `cors` could add `Access-Control-Allow-Origin`, and without that header the browser refuses the preflight and never sends the real request. (Even the public login response had no CORS header in that order, because those routes answer before `cors` runs.) That is why `cors` is registered before `express.json()` and before every `requireAuth`.
+
+### 2. Hashing
+SHA-256 is designed to be **fast**, so an attacker with a leaked database can try billions of guesses per second; bcrypt is deliberately **slow**, salted per password, and has a cost factor that I can raise as computers get faster. On my computer one `bcrypt.hash` took about **53 ms with cost 10**, **212 ms with cost 12** and **858 ms with cost 14** (three runs each): every +1 doubles the work, so cost 14 is 16 times slower than cost 10. For an attacker that means 16 times fewer guesses per second for every single password; for my login route it means each login costs the server about a fifth of a second with cost 12, which is why I chose 12 and not 14.
+
+### 3. Tampering
+I decoded Alice's token, changed `"role":"user"` to `"role":"admin"` in the payload and kept the original signature (evidence 11). The API answered `401`: `jwt.verify` recomputes the HMAC of header and payload with the secret, the result no longer matches the signature, and it throws a `JsonWebTokenError`. `jwt.decode` on the same token would simply have returned `{ role: 'admin', ... }` without checking anything, so a decision based on it would let anyone promote themselves; every security decision must come from `jwt.verify` (and my server even re-reads the user and its role from the database).
+
+### 4. Status codes
+**401**: `GET /api/me` without a token (evidence 10) — the server does not know who is asking; a 403 would wrongly claim it knows the caller, and a 404 would hide that logging in would help. **403**: Alice (`user`) deleting an author (evidence 15) — she is authenticated, but her role is not allowed; 401 would wrongly ask her to log in again, and 404 would be false because the author exists. **404**: Bob requesting one of Alice's books (evidence 13) — from Bob's point of view the book does not exist; a 403 would confirm that the id belongs to someone, and a 401 would be wrong because Bob is logged in.
+
+### 5. Login messages
+Wrong password and unknown email return the same status (`401`), the same `WWW-Authenticate: Bearer` header and the same body (`Invalid email or password`, even the same `ETag`; evidence 7 and 8). Timing five attempts of each with `curl -w "%{time_total}"` gave **0.214–0.219 s for both**, because for an unknown email the server still runs `bcrypt.compare` against a dummy hash. What could still leak: the **registration** route answers `409` for an email that already exists, a slower database lookup could show tiny differences over many measurements, and without rate limiting an attacker can simply try many emails.
+
+### 6. Logout
+I copied Alice's token from `localStorage`, logged out in the client and then sent `curl /api/me` with the old token: it still answered **`200`** with Alice's data. Logging out only makes the browser forget the token; the server keeps no list of tokens and `jwt.verify` only checks the signature and the expiry, so the token stays valid until `exp` (one hour). To really invalidate it, the server would need state: a deny list of revoked token ids checked in `requireAuth`, or very short access tokens with refresh tokens stored on the server that logout deletes.
+
+### 7. Token storage
+The client keeps `{ token, user }` in `localStorage` under the key `session`. Any JavaScript running on the page can read `localStorage`, so a **cross-site scripting (XSS)** attack could steal the token; that is why React never inserts user text as HTML. In an `httpOnly` cookie, JavaScript could not read the token at all, but the browser would send the cookie **automatically** with every request to the API, which brings **CSRF** (another site making the browser send authenticated requests), so the server would need `SameSite`, CSRF tokens and CORS with credentials.
+
+---
+
+## Self-study notes
+
+- **bcrypt's 72-byte limit:** bcrypt only uses the first 72 **bytes** of its input and silently ignores the rest, so two long passwords that share the first 72 bytes would hash the same. I reject longer passwords at registration with `Buffer.byteLength(password, 'utf8') > 72` (bytes, not characters: letters such as `ş` or emoji take 2–4 bytes).
+- **Timing difference:** when the email is unknown, the login route compares the password against `DUMMY_HASH` (a bcrypt hash computed once at start-up with the same cost), so both failures run one `bcrypt.compare` and take the same time (question 5).
+- **Strong secret:** `crypto.randomBytes(32).toString('base64')` gives 32 random bytes (256 bits) as a 44-character string. `config.js` exits with a clear message if `JWT_SECRET` is missing or shorter than 32 characters.
+- **`jwt.verify` options and errors:** `algorithms: ['HS256']` pins the algorithm, so a token that claims another algorithm (for example `none`) is rejected. Errors: `TokenExpiredError` (past `exp`), `NotBeforeError`, and `JsonWebTokenError` (bad signature, malformed token); the first two are subclasses of the third, so `requireAuth` checks `err instanceof jwt.JsonWebTokenError` and answers one generic `401`; any other error goes to `next(err)` and becomes a `500`.
+- **`WWW-Authenticate`:** a `401` response must say which authentication scheme the client should use; `WWW-Authenticate: Bearer` tells it to send a Bearer token. My API adds it to every `401` (login failures and `requireAuth`), but not to `403`, where credentials would not help.
+- **Expired token for tests:** `jwt.sign(payload, secret, { expiresIn: '1s' })` and waiting two seconds (evidence 12); in the browser I also set `JWT_EXPIRES_IN=1m` and reloaded after a minute, and the client showed "Your session has expired" on the login page.
+- **Refresh tokens (explained, not implemented):** a short access token (minutes) is used for API calls, together with a long-lived refresh token that the server stores and can revoke. When the access token expires, the client sends the refresh token to get a new one without a new login; logout or a stolen device can be handled by deleting the refresh token on the server.
+
+---
+
+## Challenges
+
+- Pasting new code next to old code: once the book routes existed twice in `server.js` (the old ones without the owner filter). Express used the first match so the tests passed, but the file still contained unsafe queries; I removed the old copy.
+- The old unique index `title_1_author_1` stayed in MongoDB after I changed the schema to `{ owner, title, author }`; `Book.init()` does not drop indexes, so I used `Book.syncIndexes()` (also in `seed.js`).
+- The seed failed with `owner is required` until every seed book had an owner, and `seed-admin.js` had to be created as its own file.
+- Every new day I had to start Docker, the server and Vite again before the tests worked (`ECONNREFUSED` and empty curl answers).
+- Safari's Web Inspector does not list preflight requests, so I used Chrome with the **All** filter and **Disable cache** to see the `OPTIONS` request.
