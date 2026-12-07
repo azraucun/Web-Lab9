@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import * as authApi from './api/auth.js';
 import { setAuthToken, setUnauthorizedHandler } from './api/request.js';
 
@@ -41,6 +41,20 @@ export function AuthProvider({ children }) {
     setNotice('Your session has expired. Please log in again.');
     save(null); // ProtectedRoute now sends the user to the login page
   });
+
+  // On start-up, ask the server whether the saved token still works (GET /api/me).
+  // Valid: keep the server's current user. 401: the request helper logs out with a notice.
+  useEffect(() => {
+    const savedToken = session?.token;
+    if (!savedToken) {
+      return;
+    }
+    authApi
+      .getMe()
+      .then((me) => save({ token: savedToken, user: me }))
+      .catch(() => {}); // a 401 is already handled by the unauthorized handler
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []); // only once, when the app starts
 
   async function login(email, password) {
     const { token, user } = await authApi.login(email, password);
