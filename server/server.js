@@ -164,12 +164,11 @@ app.get('/api/me', requireAuth, (req, res) => {
   res.json(req.user);
 });
 
-
+// --- Prefix protection: every route under these paths needs a valid token,
+//     including routes added later. Public routes are registered ABOVE. ---
 app.use('/api/books', requireAuth);
 app.use('/api/stats', requireAuth);
 app.use('/api/authors', requireAuth);
-
-// --- Book routes ---
 
 // --- Book routes: EVERY query includes the owner ---
 
@@ -301,132 +300,7 @@ app.get('/api/stats', async (req, res) => {
   });
 });
 
-app.get('/api/books', async (req, res) => {
-  const parsed = parseListQuery(req.query);
-  if (parsed.error) {
-    return res.status(400).json({ error: parsed.error });
-  }
-  const { filter, sort, limit, page } = parsed;
-  const [books, total] = await Promise.all([
-    Book.find(filter).sort(sort).skip((page - 1) * limit).limit(limit).populate('author', 'name'),
-    Book.countDocuments(filter),
-  ]);
-  res.set('X-Total-Count', String(total)).json(books);
-});
-
-app.get('/api/books/:id', validateId, async (req, res) => {
-  const book = await Book.findById(req.params.id).populate('author', 'name');
-  if (!book) {
-    return res.status(404).json({ error: 'Book not found' });
-  }
-  res.json(book);
-});
-
-app.post('/api/books', async (req, res) => {
-  if (!isPlainObject(req.body)) {
-    return res.status(400).json({ error: 'Request body must be a JSON object' });
-  }
-  const data = withoutIds(req.body);
-  if (data.author !== undefined && !(await authorExists(data.author))) {
-    return res.status(400).json({ error: AUTHOR_MISSING });
-  }
-  try {
-    const book = await Book.create(data);
-    await book.populate('author', 'name');
-    res.status(201).location(`/api/books/${book.id}`).json(book);
-  } catch (err) {
-    sendDbError(err, res);
-  }
-});
-
-app.put('/api/books/:id', validateId, async (req, res) => {
-  if (!isPlainObject(req.body)) {
-    return res.status(400).json({ error: 'Request body must be a JSON object' });
-  }
-  const data = withoutIds(req.body);
-  if (data.author !== undefined && !(await authorExists(data.author))) {
-    return res.status(400).json({ error: AUTHOR_MISSING });
-  }
-  try {
-    const book = await Book.findById(req.params.id);
-    if (!book) {
-      return res.status(404).json({ error: 'Book not found' });
-    }
-    book.set({
-      title: data.title,
-      author: data.author,
-      year: data.year,
-      genre: data.genre ?? 'other',
-      read: data.read ?? false,
-      rating: data.rating ?? null,
-      tags: data.tags ?? [],
-    });
-    await book.save();
-    await book.populate('author', 'name');
-    res.json(book);
-  } catch (err) {
-    sendDbError(err, res);
-  }
-});
-
-app.patch('/api/books/:id', validateId, async (req, res) => {
-  if (!isPlainObject(req.body)) {
-    return res.status(400).json({ error: 'Request body must be a JSON object' });
-  }
-  const data = withoutIds(req.body);
-  if (data.author !== undefined && !(await authorExists(data.author))) {
-    return res.status(400).json({ error: AUTHOR_MISSING });
-  }
-  try {
-    const book = await Book.findById(req.params.id);
-    if (!book) {
-      return res.status(404).json({ error: 'Book not found' });
-    }
-    book.set(data);
-    await book.save();
-    await book.populate('author', 'name');
-    res.json(book);
-  } catch (err) {
-    sendDbError(err, res);
-  }
-});
-
-app.delete('/api/books/:id', validateId, async (req, res) => {
-  const book = await Book.findByIdAndDelete(req.params.id);
-  if (!book) {
-    return res.status(404).json({ error: 'Book not found' });
-  }
-  res.status(204).end();
-});
-
-app.get('/api/stats', async (req, res) => {
-  const [summaryRows, genreRows] = await Promise.all([
-    Book.aggregate([
-      {
-        $group: {
-          _id: null,
-          total: { $sum: 1 },
-          read: { $sum: { $cond: ['$read', 1, 0] } },
-          averageRating: { $avg: '$rating' },
-        },
-      },
-    ]),
-    Book.aggregate([{ $group: { _id: '$genre', count: { $sum: 1 } } }, { $sort: { _id: 1 } }]),
-  ]);
-  const summary = summaryRows[0] ?? { total: 0, read: 0, averageRating: null };
-  const byGenre = Object.fromEntries(genreRows.map((row) => [row._id, row.count]));
-  res.json({
-    total: summary.total,
-    read: summary.read,
-    unread: summary.total - summary.read,
-    averageRating: summary.averageRating === null ? null : Math.round(summary.averageRating * 10) / 10,
-    byGenre,
-  });
-});
-
 // --- Author routes ---
-
-
 
 app.get('/api/authors', async (req, res) => {
   const authors = await Author.find().sort({ name: 1 });
@@ -453,7 +327,7 @@ app.post('/api/authors', async (req, res) => {
   }
 });
 
-app.patch('/api/authors/:id', validateId, async (req, res) => {
+app.patch('/api/authors/:id', validateId, requireRole('admin'), async (req, res) => {
   if (!isPlainObject(req.body)) {
     return res.status(400).json({ error: 'Request body must be a JSON object' });
   }
@@ -470,7 +344,7 @@ app.patch('/api/authors/:id', validateId, async (req, res) => {
   }
 });
 
-app.delete('/api/authors/:id', validateId, async (req, res) => {
+app.delete('/api/authors/:id', validateId, requireRole('admin'), async (req, res) => {
   const author = await Author.findById(req.params.id);
   if (!author) {
     return res.status(404).json({ error: 'Author not found' });
